@@ -469,6 +469,11 @@ a{color:var(--accent);text-decoration:none}
             <div class="cardhead"><h2>아껴 쓰는 법</h2><div class="btnrow"><button class="ghost small" id="tipBtn" type="button">내 기록으로 조언 받기</button></div></div>
             <div class="tiptext idle" id="tipText" aria-live="polite">이번 달과 지난 달 기록을 보고, 많이 쓰는 곳과 아낄 수 있는 금액을 계산해서 알려줘요.</div>
           </div>
+          <div class="card">
+            <div class="cardhead"><h2>백업</h2><div class="btnrow"><button class="ghost small" id="exportBtn" type="button">내보내기</button><button class="ghost small" id="importBtn" type="button">불러오기</button></div></div>
+            <div class="note" id="backupNote" aria-live="polite">Claude 가계부에서 내보낸 백업 파일을 불러오면 내 계정에 한꺼번에 옮겨져요. 이미 있는 기록은 그대로 두고, 없는 것만 더해요.</div>
+            <input type="file" id="importFile" accept=".json,application/json" hidden>
+          </div>
         </section>
 
         <!-- HISTORY -->
@@ -1539,6 +1544,52 @@ a{color:var(--accent);text-decoration:none}
     if(!(months[curYM]?.entries||[]).length && !(months[curYM]?.allowance)){ el.classList.add("idle"); el.textContent="이 달에는 아직 기록이 없어요. 용돈과 지출을 적은 뒤에 다시 눌러 주세요."; return; }
     el.classList.remove("idle"); el.textContent=localTips();
     $("tipBtn").textContent="다시 계산하기";
+  });
+
+  // ---------- backup: export to a file, import (merge) from a file ----------
+  function backupData(){
+    const ms={}; Object.keys(months).sort().forEach(k=>{ ms[k]=cleanMonth(months[k]); });
+    return JSON.stringify({app:"gagyebu", version:1, exportedAt:new Date().toISOString(), profile:cleanProfile(profile), months:ms}, null, 1);
+  }
+  const bNote = t => { $("backupNote").textContent = t; };
+  $("exportBtn").addEventListener("click", ()=>{
+    const name = "용돈통장-백업-"+todayStr()+".json";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([backupData()], {type:"application/json"}));
+    a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 5000);
+    bNote("‘"+name+"’ 파일로 저장했어요. 다운로드 폴더에서 찾을 수 있어요.");
+  });
+  $("importBtn").addEventListener("click", ()=>{
+    if(!store || readOnly){ toast("먼저 로그인해 주세요."); return; }
+    $("importFile").value = ""; $("importFile").click();
+  });
+  $("importFile").addEventListener("change", async e=>{
+    const f = e.target.files && e.target.files[0]; if(!f || !store) return;
+    let j = null;
+    try{ j = JSON.parse(await f.text()); }catch(err){}
+    if(!j || j.app!=="gagyebu" || !j.months || typeof j.months!=="object"){ bNote("용돈 통장 백업 파일이 아니에요. ‘용돈통장-백업-날짜.json’ 파일을 골라 주세요."); return; }
+    // work out what is new before touching anything
+    const plan = []; let newE = 0;
+    Object.keys(j.months).forEach(ym=>{
+      if(!/^\d{4}-\d{2}$/.test(ym)) return;
+      const src = cleanMonth(j.months[ym]), cur = months[ym] || {allowance:0, entries:[]};
+      const have = new Set(cur.entries.map(x=>x.id));
+      const add = src.entries.filter(x=>!have.has(x.id));
+      const setAllow = !cur.allowance && src.allowance ? src.allowance : 0;
+      if(add.length || setAllow){ plan.push({ym, add, setAllow}); newE += add.length; }
+    });
+    const fids = new Set(profile.funds.map(x=>x.id));
+    const newF = cleanProfile(j.profile).funds.filter(x=>!fids.has(x.id));
+    if(!plan.length && !newF.length){ bNote("이미 모두 들어 있는 기록이에요. 새로 더할 것이 없어요."); return; }
+    const what = [newE ? "기록 "+newE+"건" : "", newF.length ? "저축 통장 "+newF.length+"개" : "", plan.some(p=>p.setAllow) ? "한 달 용돈" : ""].filter(Boolean).join(" · ");
+    if(!confirm("이 백업에서 새로 더할 것: "+what+"\n\n내 계정에 더할까요? 이미 있는 기록은 바뀌지 않아요.")) { bNote("불러오기를 취소했어요."); return; }
+    plan.forEach(p=>{ const m = month(p.ym); if(p.setAllow) m.allowance = p.setAllow; m.entries.push(...p.add); });
+    if(newF.length){ profile.funds.push(...newF); store.saveProfile(); }
+    plan.forEach(p=>store.saveMonth(p.ym));
+    render();
+    bNote("옮겼어요: "+what+". ‘동기화됨’이 뜨면 다른 기기에서도 보여요.");
+    toast("백업을 불러왔어요");
   });
 
   // ---------- boot ----------
