@@ -1492,45 +1492,111 @@ a{color:var(--accent);text-decoration:none}
     const m = months[curYM] || {allowance:0, entries:[]};
     const t = totals(m);
     const exp = (m.entries||[]).filter(e=>e.type==="expense");
-    const lines = [];
     const now = new Date(), isNow = curYM===ymOf(now);
     const [yy,mm] = curYM.split("-").map(Number), dim = new Date(yy,mm,0).getDate();
-    if(isNow){
-      const day = now.getDate(), left = dim-day+1, daily = t.remain>0 ? Math.floor(t.remain/left) : 0;
-      lines.push("이번 달 남은 돈은 "+won(t.remain)+"이고, 오늘 포함 "+left+"일 남아서 하루에 "+won(daily)+"씩 쓸 수 있어요.");
-      if(t.out>0 && day>=5){
-        const perDay = t.out/day, projected = perDay*dim;
-        if(t.budget>0 && projected>t.budget) lines.push("- 지금처럼 하루 평균 "+won(perDay)+"씩 쓰면 이번 달 지출이 약 "+won(r100(projected))+"이 돼서 "+won(r100(projected-t.budget))+" 모자라요. 남은 날은 하루 "+won(daily)+" 안으로 맞춰 보세요.");
-        else if(t.budget>0) lines.push("- 지금처럼 하루 평균 "+won(perDay)+"씩 쓰면 이번 달 지출은 약 "+won(r100(projected))+"으로 쓸 수 있는 돈 안이에요. 잘하고 있어요.");
+    const day = isNow ? now.getDate() : dim;              // days of this month that have passed
+    const weeks = Math.max(1, day/7);
+    const sc = day>=7 ? 30/day : 1, per = day>=7 ? "한 달 약 " : "이번 달 기준 약 ";   // too early in the month to stretch a few days into a whole month
+    const k1000 = n => Math.round(n/1000)*1000;
+    const nm = e => (e.memo||"").trim() || e.cat;
+    const list = (arr, n) => arr.slice(0,n).map(e=>(e.memo||"").trim() ? e.memo.trim()+" "+won(e.amount) : won(e.amount)).join(" · ");
+    const out = [], tips = []; let canSave = 0;
+
+    // 1) where the month stands
+    const left = isNow ? dim-day+1 : 0, daily = left && t.remain>0 ? Math.floor(t.remain/left) : 0;
+    if(isNow) out.push("이번 달은 "+won(t.remain)+"이 남았고, 오늘 포함 "+left+"일 동안 하루에 쓸 수 있는 돈은 "+won(daily)+"이에요.");
+    else out.push(ymLabel(curYM)+"에는 쓸 수 있는 돈 "+won(t.budget)+" 중 "+won(t.out)+"을 쓰고 "+won(t.remain)+"이 남았어요.");
+
+    if(!exp.length){ out.push("", "아직 지출 기록이 없어요. 쓸 때마다 바로 적어 두면 어디서 돈이 새는지 자세히 알려 드릴게요."); return out.join("\n"); }
+    out.push("");
+    if(exp.length < 8) out.push("기록이 "+exp.length+"건뿐이라 정확한 습관이라 하긴 어렵지만, 지금 보이는 흐름으로 말씀드릴게요.");
+
+    // 2) category by category, with the actual purchases
+    const byCat = {}; exp.forEach(e=>{ (byCat[e.cat]=byCat[e.cat]||[]).push(e); });
+    const cats = Object.keys(byCat).map(c=>({c, items:byCat[c].slice().sort((a,b)=>b.amount-a.amount), sum:byCat[c].reduce((a,e)=>a+e.amount,0)})).sort((a,b)=>b.sum-a.sum);
+    cats.slice(0,4).forEach(({c, items, sum})=>{
+      const n = items.length, share = Math.round(sum/t.out*100), avg = sum/n;
+      const shareTxt = share>=50 ? "지출의 절반 이상" : "지출의 "+share+"%";
+      if(c==="간식·카페"){
+        const cheap = items[items.length-1].amount, dear = items[0].amount;
+        let s = "- 간식·카페에 "+n+"번, "+won(sum)+"("+shareTxt+")을 썼어요";
+        if(n>1) s += ": "+list(items,4);
+        s += ".";
+        if(n>1 && dear >= cheap*2) s += " 가장 비싼 한 번("+won(dear)+")이 가장 싼 것의 "+Math.round(dear/cheap)+"배예요.";
+        const perWeek = n/weeks;
+        let save = 0;
+        if(perWeek >= 1.5){ save = k1000(avg*4.3); s += " 지금은 일주일에 약 "+perWeek.toFixed(1).replace(/\.0$/,"")+"번인데, 한 번만 줄여도 한 달 약 "+won(save)+" 아낄 수 있어요."; }
+        else { const pricey = items.filter(e=>e.amount>2500); save = k1000(pricey.reduce((a,e)=>a+e.amount-2500,0)*sc); if(save>0) s += " 2,500원 넘는 것을 2,500원짜리로 바꾸면 "+per+won(save)+" 아낄 수 있어요."; }
+        canSave += save; tips.push(s);
+      } else if(c==="식비"){
+        const eatOut = items.filter(e=>e.amount>=10000), eo = eatOut.reduce((a,e)=>a+e.amount,0);
+        let s = "- 식비에 "+won(sum)+"("+shareTxt+")을 썼고, 하루 평균 "+won(sum/day)+"이에요.";
+        let save = 0;
+        if(eatOut.length){
+          const eoAvg = eo/eatOut.length;
+          s += " 1만 원이 넘는 식사가 "+eatOut.length+"번("+list(eatOut,3)+")이에요.";
+          save = k1000(Math.max(0, eoAvg-5000)*4.3);
+          if(save>0) s += " 이런 식사를 일주일에 한 번만 5천 원짜리 집밥·간단식으로 바꿔도 한 달 약 "+won(save)+" 아낄 수 있어요.";
+        } else { save = k1000(sum*sc*0.1); s += " 큰 외식은 없어서 잘하고 있어요. 장 볼 때 목록을 먼저 적으면 10%쯤("+per+won(save)+") 더 아낄 수 있어요."; }
+        canSave += save; tips.push(s);
+      } else if(c==="쇼핑"){
+        const save = k1000(sum*sc*0.3);
+        let s = "- 쇼핑에 "+won(sum)+"("+shareTxt+")을 썼어요: "+list(items,3)+".";
+        if(items[0].amount >= sum*0.5 && n>1) s += " 그중 ‘"+nm(items[0])+"’ 하나가 쇼핑의 대부분이에요.";
+        s += " 사고 싶은 게 생기면 장바구니에 넣고 3일 뒤에 다시 보는 습관을 들이거나, 한 달 쇼핑 예산을 지금의 70%로 정하면 "+per+won(save)+" 아낄 수 있어요.";
+        canSave += save; tips.push(s);
+      } else if(c==="교통"){
+        const s = "- 교통비는 "+n+"번, "+won(sum)+"(1회 평균 "+won(avg)+")이에요."+(avg>=3000 ? " 택시나 먼 거리 이동이 섞여 있다면 버스·지하철로 바꾸는 것만으로도 꽤 줄어요." : " 대중교통 위주라 크게 줄일 곳은 없어요.");
+        if(avg>=3000){ const save=k1000((avg-1500)*n*sc*0.3); canSave+=save; tips.push(s+" ("+per+won(save)+")"); } else tips.push(s);
+      } else {
+        const save = k1000(sum*sc*0.2);
+        tips.push("- "+c+"에 "+won(sum)+"("+shareTxt+")을 썼어요"+(n>1?": "+list(items,3):(items[0].memo?" · "+nm(items[0]):""))+". 20%만 줄여도 "+per+won(save)+" 아낄 수 있어요.");
+        canSave += save;
       }
-    } else {
-      lines.push(ymLabel(curYM)+"에는 쓸 수 있는 돈 "+won(t.budget)+" 중 "+won(t.out)+"을 쓰고 "+won(t.remain)+"이 남았어요.");
-    }
-    if(exp.length < 3){
-      lines.push("- 아직 지출 기록이 적어서 자세히 알려드리기 어려워요. 작은 돈도 쓸 때마다 바로 적어 두면 어디서 새는지 보여요.");
-      return lines.join("\n");
-    }
-    const byCat = catTotals(m), list = Object.entries(byCat).sort((a,b)=>b[1]-a[1]);
-    const [tc,tv] = list[0], share = Math.round(tv/t.out*100);
-    if(r100(tv*0.2)>0) lines.push("- "+tc+"에 지출의 "+share+"%("+won(tv)+")를 썼어요. 여기서 20%만 줄여도 한 달에 약 "+won(r100(tv*0.2))+" 아낄 수 있어요.");
-    const prev = catTotals(months[shiftYM(curYM,-1)]);
-    let up=null; Object.keys(byCat).forEach(c=>{ const d=byCat[c]-(prev[c]||0); if(prev[c]!=null && d>=3000 && (!up||d>up[1])) up=[c,d]; });
-    if(up) lines.push("- "+up[0]+" 지출이 지난달보다 "+won(up[1])+" 늘었어요. 지난달만큼만 쓰면 그만큼 남아요.");
-    const small = exp.filter(e=>e.amount<=5000);
-    if(small.length>=5){ const s=small.reduce((a,e)=>a+e.amount,0); lines.push("- 5천 원 이하 작은 지출이 "+small.length+"번, 합쳐서 "+won(s)+"이에요. 절반만 줄여도 약 "+won(r100(s/2))+" 아낄 수 있어요."); }
-    const cafe = exp.filter(e=>e.cat==="간식·카페");
-    if(cafe.length>=3 && tc!=="간식·카페"){ const s=cafe.reduce((a,e)=>a+e.amount,0); lines.push("- 간식·카페에 "+cafe.length+"번, 평균 "+won(s/cafe.length)+"씩 썼어요. 일주일에 한 번만 줄여도 한 달에 약 "+won(r100(s/cafe.length*4))+" 아껴요."); }
-    const bal = fundBalances();
-    profile.funds.filter(f=>f.goal>0).slice(0,3).forEach(f=>{
-      const have = bal[f.id]||0;
-      if(have>=f.goal){ lines.push("- ‘"+f.name+"’은(는) 목표 "+won(f.goal)+"을 다 모았어요!"); return; }
-      let saved=0, seen=0; [0,1,2].forEach(i=>{ const mo=months[shiftYM(curYM,-i)]; if(!mo) return; seen++; (mo.entries||[]).forEach(e=>{ if(isFund(e.type)&&e.fund===f.id) saved += e.type==="withdraw"?-e.amount:e.amount; }); });
-      const per = saved/Math.max(1,seen);
-      if(per>0){ const n=Math.ceil((f.goal-have)/per), d=new Date(yy,mm-1+n,1); lines.push("- ‘"+f.name+"’은(는) "+(seen>1?"최근 "+seen+"달처럼":"이번 달처럼")+" 한 달에 약 "+won(per)+"씩 모으면 "+n+"달 뒤("+d.getFullYear()+"년 "+(d.getMonth()+1)+"월)에 목표 "+won(f.goal)+"이 모여요."); }
-      else lines.push("- ‘"+f.name+"’은(는) 목표까지 "+won(f.goal-have)+" 남았어요. 용돈 받는 날 먼저 조금씩 떼어 두면 모으기 쉬워요.");
     });
-    if(lines.length<3) lines.push("- 지출이 고르게 잘 나뉘어 있어요. 지금처럼 기록을 이어 가 보세요.");
-    return lines.join("\n");
+    out.push(...tips);
+
+    // 3) daily pace vs. what is left, and spending days
+    const perDay = t.out/day;
+    if(isNow && day>=3){
+      if(perDay > daily && daily>0){
+        const nsd = k1000(perDay*2*4.3);
+        out.push("- 지금까지 하루 평균 "+won(perDay)+"을 썼어요. 남은 날은 하루 "+won(daily)+" 안에서 써야 해서, 일주일에 2번 ‘무지출 데이’를 정하면 좋아요. 그것만으로 한 달 약 "+won(nsd)+"을 남길 수 있어요.");
+      } else out.push("- 지금까지 하루 평균 "+won(perDay)+"을 써서, 하루 예산("+won(daily)+") 안에서 잘 쓰고 있어요.");
+    }
+    const days = new Set(exp.map(e=>e.date));
+    if(day>=7){
+      const we = exp.filter(e=>{ const w=new Date(e.date).getDay(); return w===0||w===6; }).reduce((a,e)=>a+e.amount,0);
+      const weDays = Array.from({length:day},(_,i)=>new Date(yy,mm-1,i+1).getDay()).filter(w=>w===0||w===6).length;
+      const wdDays = day-weDays, wd = t.out-we;
+      if(weDays && wdDays && we/weDays > 1.5*(wd/wdDays) && we>0) out.push("- 주말 하루 평균("+won(we/weDays)+")이 평일("+won(wd/Math.max(1,wdDays))+")보다 훨씬 많아요. 주말 계획을 미리 세우고 쓸 돈을 정해 두면 좋아요.");
+      out.push("- "+(isNow?"이번 달 ":"이 달 ")+day+"일 중 돈을 쓴 날은 "+days.size+"일이에요."+(days.size/day>0.8 ? " 거의 매일 쓰고 있어서, 쓰지 않는 날을 하루씩만 만들어도 차이가 커요." : ""));
+    }
+    const big = exp.slice().sort((a,b)=>b.amount-a.amount)[0];
+    if(exp.length>=3) out.push("- "+(isNow?"이번 달":"이 달")+" 가장 큰 지출은 "+nm(big)+"("+big.cat+") "+won(big.amount)+"으로, 전체 지출의 "+Math.round(big.amount/t.out*100)+"%예요.");
+
+    // 4) compared with last month up to the same day
+    const pm = months[shiftYM(curYM,-1)];
+    if(pm && (pm.entries||[]).length){
+      const until = String(day).padStart(2,"0");
+      const prevSame = (pm.entries||[]).filter(e=>e.type==="expense" && e.date.slice(8)<=until).reduce((a,e)=>a+e.amount,0);
+      if(prevSame>0){ const d=t.out-prevSame; out.push("- 지난달 같은 날("+day+"일)까지는 "+won(prevSame)+"을 썼는데, 이번 달은 "+(d===0?"똑같아요.":won(Math.abs(d))+(d>0?" 더 썼어요.":" 덜 썼어요. 잘하고 있어요."))); }
+    }
+
+    if(canSave>0) out.push("", "위 방법을 모두 하면 약 "+won(k1000(canSave))+"을 더 남길 수 있어요.");
+
+    // 5) savings goals
+    const bal = fundBalances();
+    profile.funds.slice(0,3).forEach(f=>{
+      const have = bal[f.id]||0;
+      if(!f.goal){ out.push("", "‘"+f.name+"’은(는) 지금 "+won(have)+"이고, 목표 금액이 정해져 있지 않아 모이는 시기를 계산하기 어려워요. 목표액을 정해 주시면 한 달에 얼마씩 모으면 되는지도 같이 계산해 드릴게요."); return; }
+      if(have>=f.goal){ out.push("", "‘"+f.name+"’은(는) 목표 "+won(f.goal)+"을 다 모았어요!"); return; }
+      let saved=0, seen=0; [0,1,2].forEach(i=>{ const mo=months[shiftYM(curYM,-i)]; if(!mo) return; seen++; (mo.entries||[]).forEach(e=>{ if(isFund(e.type)&&e.fund===f.id) saved += e.type==="withdraw"?-e.amount:e.amount; }); });
+      const per = saved/Math.max(1,seen), need = f.goal-have;
+      if(per>0){ const n=Math.ceil(need/per), d=new Date(yy,mm-1+n,1); out.push("", "‘"+f.name+"’은(는) 목표까지 "+won(need)+" 남았어요. "+(seen>1?"최근 "+seen+"달처럼":"이번 달처럼")+" 한 달에 약 "+won(per)+"씩 모으면 "+n+"달 뒤("+d.getFullYear()+"년 "+(d.getMonth()+1)+"월)에 모여요."+(canSave>0?" 위에서 아낀 돈까지 더하면 약 "+Math.ceil(need/(per+canSave))+"달로 줄어요.":"")); }
+      else out.push("", "‘"+f.name+"’은(는) 목표까지 "+won(need)+" 남았어요. 1년 안에 모으려면 한 달에 약 "+won(k1000(need/12))+"씩 모으면 돼요.");
+    });
+    return out.join("\n");
   }
   $("tipBtn").addEventListener("click",()=>{
     const el=$("tipText");
